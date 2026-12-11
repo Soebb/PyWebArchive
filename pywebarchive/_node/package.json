@@ -1,0 +1,12 @@
+{
+  "name": "pywebarchive-capture-worker",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright": "^1.58.0",
+    "single-file-cli": "2.33.0"
+  }
+}
