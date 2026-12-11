@@ -82,7 +82,8 @@ def setup_runtime() -> Path:
     shutil.copy2(package_source, package_target)
     shutil.copy2(worker_source, runtime / "capture.js")
 
-    if package_changed or not (runtime / "node_modules").is_dir():
+    dependencies_missing = not (runtime / "node_modules" / "playwright").is_dir()
+    if package_changed or dependencies_missing:
         subprocess.run(
             [npm, "install", "--no-audit", "--no-fund"],
             cwd=runtime,
@@ -90,7 +91,7 @@ def setup_runtime() -> Path:
         )
 
     marker = runtime / _READY_MARKER
-    if package_changed or not marker.is_file():
+    if package_changed or dependencies_missing or not marker.is_file():
         npx = shutil.which("npx")
         if not npx:
             raise RuntimeSetupError("npm's npx command was not found.")
