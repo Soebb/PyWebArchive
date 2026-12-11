@@ -183,7 +183,18 @@ def _resolve_node(runtime: Path, *, install: bool = True) -> tuple[str, Path]:
         # A system Node.js 20+ installation is preferred.
         npm = shutil.which("npm")
         if npm:
-            return system_node, Path(npm)
+            npm_path = Path(npm)
+            if os.name == "nt":
+                candidates = (
+                    Path(system_node).resolve().parent
+                    / "node_modules" / "npm" / "bin" / "npm-cli.js",
+                    npm_path.resolve().parent
+                    / "node_modules" / "npm" / "bin" / "npm-cli.js",
+                )
+                for candidate in candidates:
+                    if candidate.is_file():
+                        return system_node, candidate
+            return system_node, npm_path
 
     managed_node = _node_executable(runtime)
     if not managed_node.is_file() and install:
