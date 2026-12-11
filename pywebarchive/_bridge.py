@@ -5,15 +5,22 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform
 import shutil
 import subprocess
-from pathlib import Path
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _NODE_SOURCE = _PACKAGE_DIR / "_node"
 _READY_MARKER = ".pywebarchive-ready"
+_NODE_INDEX_URL = "https://nodejs.org/dist/index.json"
+_NODE_DIST_BASE = "https://nodejs.org/dist"
 
 
 class PyWebArchiveError(RuntimeError):
@@ -32,40 +39,181 @@ def _runtime_dir() -> Path:
     return base / "pywebarchive" / "node"
 
 
-def _check_node() -> tuple[str, str]:
+def _node_executable(runtime: Path) -> Path:
+    return runtime / "node-runtime" / ("node.exe" if os.name == "nt" else "bin/node")
+
+
+def _npm_cli(runtime: Path) -> Path:
+    return runtime / "node-runtime" / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+
+
+def _system_node() -> str | None:
     node = shutil.which("node")
-    npm = shutil.which("npm")
-    if not node or not npm:
-        raise RuntimeSetupError(
-            "Node.js 20+ and npm are required. Install them from https://nodejs.org/. "
-            "PyWebArchive will install its own runtime automatically on the next run."
-        )
-    version = subprocess.run(
-        [node, "--version"], capture_output=True, text=True, check=True
-    ).stdout.strip().lstrip("v")
+    if not node:
+        return None
     try:
-        major = int(version.split(".", 1)[0])
-    except (ValueError, IndexError):
-        major = 0
-    if major < 20:
-        raise RuntimeSetupError(
-            f"Node.js 20 or newer is required (found {version}). Please upgrade Node.js."
+        result = subprocess.run(
+            [node, "--version"], capture_output=True, text=True, check=True, timeout=10
         )
-    return node, npm
+        version = result.stdout.strip().lstrip("v")
+        major = int(version.split(".", 1)[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    return node if major >= 20 else None
+
+
+def _platform_distribution() -> tuple[str, str]:
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+
+    if system == "windows":
+        os_name = "win"
+        extension = ".zip"
+        arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64"}.get(machine)
+    elif system == "darwin":
+        os_name = "darwin"
+        extension = ".tar.gz"
+        arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64"}.get(machine)
+    elif system == "linux":
+        os_name = "linux"
+        extension = ".tar.xz"
+        arch = {
+            "x86_64": "x64",
+            "amd64": "x64",
+            "aarch64": "arm64",
+            "arm64": "arm64",
+            "armv7l": "armv7l",
+        }.get(machine)
+    else:
+        raise RuntimeSetupError(
+            f"Automatic Node.js installation is not supported on {platform.system()}."
+        )
+
+    if not arch:
+        raise RuntimeSetupError(
+            f"Automatic Node.js installation does not support architecture {machine!r}."
+        )
+    return f"{os_name}-{arch}", extension
+
+
+def _download_file(url: str, destination: Path) -> None:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "PyWebArchive/0.1.0"}
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        with destination.open("wb") as output:
+            shutil.copyfileobj(response, output)
+
+
+def _latest_lts_version() -> str:
+    request = urllib.request.Request(
+        _NODE_INDEX_URL, headers={"User-Agent": "PyWebArchive/0.1.0"}
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        releases = json.load(response)
+    for release in releases:
+        version = str(release.get("version", "")).lstrip("v")
+        if release.get("lts") and int(version.split(".", 1)[0]) >= 20:
+            return version
+    raise RuntimeSetupError("Could not find a supported Node.js LTS release.")
+
+
+def _safe_extract_zip(archive: Path, destination: Path) -> None:
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            target = (destination / member.filename).resolve()
+            if not target.is_relative_to(destination.resolve()):
+                raise RuntimeSetupError("Unsafe path in the Node.js archive.")
+        bundle.extractall(destination)
+
+
+def _safe_extract_tar(archive: Path, destination: Path) -> None:
+    with tarfile.open(archive, "r:*") as bundle:
+        root = destination.resolve()
+        for member in bundle.getmembers():
+            target = (destination / member.name).resolve()
+            if not target.is_relative_to(root):
+                raise RuntimeSetupError("Unsafe path in the Node.js archive.")
+            if member.issym() or member.islnk():
+                link_target = (target.parent / member.linkname).resolve()
+                if not link_target.is_relative_to(root):
+                    raise RuntimeSetupError("Unsafe link in the Node.js archive.")
+        bundle.extractall(destination)
+
+
+def _install_node(runtime: Path) -> Path:
+    distribution, extension = _platform_distribution()
+    version = _latest_lts_version()
+    archive_name = f"node-v{version}-{distribution}{extension}"
+    url = f"{_NODE_DIST_BASE}/v{version}/{archive_name}"
+    runtime.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="pywebarchive-node-") as temp_name:
+        temp = Path(temp_name)
+        archive = temp / archive_name
+        extracted = temp / "extracted"
+        extracted.mkdir()
+        _download_file(url, archive)
+        if extension == ".zip":
+            _safe_extract_zip(archive, extracted)
+        else:
+            _safe_extract_tar(archive, extracted)
+
+        source = extracted / f"node-v{version}-{distribution}"
+        if not source.is_dir():
+            raise RuntimeSetupError("The downloaded Node.js archive has an unexpected layout.")
+        target = runtime / "node-runtime"
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(source), str(target))
+
+    node = _node_executable(runtime)
+    if not node.is_file():
+        raise RuntimeSetupError("The downloaded Node.js executable was not found.")
+    if os.name != "nt":
+        node.chmod(node.stat().st_mode | 0o111)
+    return node
+
+
+def _resolve_node(runtime: Path, *, install: bool = True) -> tuple[str, Path]:
+    system_node = _system_node()
+    if system_node:
+        # A system Node.js 20+ installation is preferred.
+        system_root = Path(system_node).resolve().parent.parent
+        system_npm = system_root / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+        if not system_npm.is_file():
+            # npm may be installed separately; use its executable when available.
+            npm = shutil.which("npm")
+            if npm:
+                return system_node, Path(npm)
+        else:
+            return system_node, system_npm
+
+    managed_node = _node_executable(runtime)
+    if not managed_node.is_file() and install:
+        managed_node = _install_node(runtime)
+    if not managed_node.is_file():
+        raise RuntimeSetupError("Node.js 20+ is not installed and could not be located.")
+    npm_cli = _npm_cli(runtime)
+    if not npm_cli.is_file():
+        raise RuntimeSetupError("The bundled npm installation is missing.")
+    return str(managed_node), npm_cli
 
 
 def _runtime_is_ready(runtime: Path) -> bool:
+    node = _node_executable(runtime)
     return (
         (runtime / _READY_MARKER).is_file()
         and (runtime / "capture.js").is_file()
+        and node.is_file()
+        and _npm_cli(runtime).is_file()
         and (runtime / "node_modules" / "playwright").is_dir()
         and (runtime / "node_modules" / "single-file-cli").is_dir()
     )
 
 
 def setup_runtime() -> Path:
-    """Install Node.js dependencies and Chromium. Safe to call repeatedly."""
-    _, npm = _check_node()
+    """Install a suitable Node.js runtime, dependencies, and Chromium."""
     runtime = _runtime_dir()
     runtime.mkdir(parents=True, exist_ok=True)
 
@@ -74,6 +222,7 @@ def setup_runtime() -> Path:
     if not package_source.is_file() or not worker_source.is_file():
         raise RuntimeSetupError("Packaged Node.js runtime files are missing.")
 
+    node, npm_cli = _resolve_node(runtime)
     package_target = runtime / "package.json"
     package_changed = (
         not package_target.is_file()
@@ -82,21 +231,22 @@ def setup_runtime() -> Path:
     shutil.copy2(package_source, package_target)
     shutil.copy2(worker_source, runtime / "capture.js")
 
-    dependencies_missing = not (runtime / "node_modules" / "playwright").is_dir()
+    dependencies_missing = (
+        not (runtime / "node_modules" / "playwright").is_dir()
+        or not (runtime / "node_modules" / "single-file-cli").is_dir()
+    )
     if package_changed or dependencies_missing:
         subprocess.run(
-            [npm, "install", "--no-audit", "--no-fund"],
+            [node, str(npm_cli), "install", "--no-audit", "--no-fund"],
             cwd=runtime,
             check=True,
         )
 
     marker = runtime / _READY_MARKER
     if package_changed or dependencies_missing or not marker.is_file():
-        npx = shutil.which("npx")
-        if not npx:
-            raise RuntimeSetupError("npm's npx command was not found.")
+        playwright_cli = runtime / "node_modules" / "playwright" / "cli.js"
         subprocess.run(
-            [npx, "playwright", "install", "chromium"],
+            [node, str(playwright_cli), "install", "chromium"],
             cwd=runtime,
             check=True,
         )
@@ -116,14 +266,14 @@ async def _ensure_runtime() -> Path:
     if _runtime_is_ready(runtime):
         return runtime
 
-    # Downloading npm packages and Chromium can take time; do not block the
-    # caller's asyncio event loop while first-time setup is running.
+    # Runtime download and browser installation must not block the asyncio loop.
     try:
         return await asyncio.to_thread(setup_runtime)
-    except subprocess.CalledProcessError as exc:
+    except (subprocess.CalledProcessError, OSError, urllib.error.URLError) as exc:
         raise RuntimeSetupError(
             "Automatic runtime setup failed. Check your internet connection and "
-            "Node.js installation, then retry."
+            "retry. If your system blocks downloads from nodejs.org, install Node.js "
+            "20+ manually and run the capture again."
         ) from exc
 
 
@@ -146,10 +296,7 @@ async def _capture(
         )
 
     runtime = await _ensure_runtime()
-    node = shutil.which("node")
-    if not node:
-        raise RuntimeSetupError("Node.js was not found after runtime setup.")
-
+    node, _ = _resolve_node(runtime, install=False)
     request = {
         "url": url,
         "timeout": timeout,
@@ -207,15 +354,8 @@ async def save_url(
 ) -> str:
     """Capture a web page and return its self-contained HTML document.
 
-    The first call automatically installs the required Node.js packages and
-    Chromium in the user's cache directory.
-
-    Args:
-        url: Absolute HTTP or HTTPS URL to capture.
-        timeout: Navigation timeout in milliseconds.
-        wait_until: Playwright navigation state to wait for.
-        wait_after_load: Additional delay after navigation, in milliseconds.
-        options: Additional options passed to SingleFile.
+    The first call automatically provisions Node.js (when needed), npm packages,
+    and Chromium in the user's cache directory.
     """
     result = await _capture(
         url,
