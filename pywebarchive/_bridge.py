@@ -45,7 +45,8 @@ def _node_executable(runtime: Path) -> Path:
 
 
 def _npm_cli(runtime: Path) -> Path:
-    return runtime / "node-runtime" / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    npm_root = "node_modules" if os.name == "nt" else "lib/node_modules"
+    return runtime / "node-runtime" / npm_root / "npm" / "bin" / "npm-cli.js"
 
 
 def _system_node() -> str | None:
