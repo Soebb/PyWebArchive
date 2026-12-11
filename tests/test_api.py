@@ -34,6 +34,11 @@ def test_runtime_is_not_ready_until_setup_marker_and_dependencies_exist(tmp_path
     runtime = tmp_path / "node"
     runtime.mkdir()
     (runtime / "capture.js").write_text("", encoding="utf-8")
+    (runtime / "node-runtime" / "bin").mkdir(parents=True)
+    (runtime / "node-runtime" / "bin" / "node").write_text("", encoding="utf-8")
+    npm_cli = runtime / "node-runtime" / "lib" / "node_modules" / "npm" / "bin"
+    npm_cli.mkdir(parents=True)
+    (npm_cli / "npm-cli.js").write_text("", encoding="utf-8")
     (runtime / "node_modules" / "playwright").mkdir(parents=True)
     (runtime / "node_modules" / "single-file-cli").mkdir(parents=True)
 
