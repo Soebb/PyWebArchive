@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -179,15 +180,9 @@ def _resolve_node(runtime: Path, *, install: bool = True) -> tuple[str, Path]:
     system_node = _system_node()
     if system_node:
         # A system Node.js 20+ installation is preferred.
-        system_root = Path(system_node).resolve().parent.parent
-        system_npm = system_root / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
-        if not system_npm.is_file():
-            # npm may be installed separately; use its executable when available.
-            npm = shutil.which("npm")
-            if npm:
-                return system_node, Path(npm)
-        else:
-            return system_node, system_npm
+        npm = shutil.which("npm")
+        if npm:
+            return system_node, Path(npm)
 
     managed_node = _node_executable(runtime)
     if not managed_node.is_file() and install:
@@ -205,8 +200,10 @@ def _runtime_is_ready(runtime: Path) -> bool:
     return (
         (runtime / _READY_MARKER).is_file()
         and (runtime / "capture.js").is_file()
-        and node.is_file()
-        and _npm_cli(runtime).is_file()
+        and (
+            (_system_node() is not None and shutil.which("npm") is not None)
+            or (node.is_file() and _npm_cli(runtime).is_file())
+        )
         and (runtime / "node_modules" / "playwright").is_dir()
         and (runtime / "node_modules" / "single-file-cli").is_dir()
     )
@@ -236,8 +233,11 @@ def setup_runtime() -> Path:
         or not (runtime / "node_modules" / "single-file-cli").is_dir()
     )
     if package_changed or dependencies_missing:
+        npm_command = (
+            [node, str(npm_cli)] if npm_cli.suffix == ".js" else [str(npm_cli)]
+        )
         subprocess.run(
-            [node, str(npm_cli), "install", "--no-audit", "--no-fund"],
+            [*npm_command, "install", "--no-audit", "--no-fund"],
             cwd=runtime,
             check=True,
         )
