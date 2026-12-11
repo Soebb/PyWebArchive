@@ -26,3 +26,18 @@ def test_validate_url_accepts_http_urls(url):
 def test_validate_url_rejects_non_http_urls(url):
     with pytest.raises(ValueError):
         _validate_url(url)
+
+
+def test_runtime_is_not_ready_until_setup_marker_and_dependencies_exist(tmp_path):
+    from pywebarchive._bridge import _READY_MARKER, _runtime_is_ready
+
+    runtime = tmp_path / "node"
+    runtime.mkdir()
+    (runtime / "capture.js").write_text("", encoding="utf-8")
+    (runtime / "node_modules" / "playwright").mkdir(parents=True)
+    (runtime / "node_modules" / "single-file-cli").mkdir(parents=True)
+
+    assert not _runtime_is_ready(runtime)
+
+    (runtime / _READY_MARKER).write_text("ready\\n", encoding="utf-8")
+    assert _runtime_is_ready(runtime)
