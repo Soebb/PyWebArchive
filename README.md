@@ -19,16 +19,18 @@ PyWebArchive uses [Playwright](https://playwright.dev/) to open and prepare a pa
 
 - Python 3.10+
 - Node.js 20+ and npm
-- Chromium (installed by the setup command)
+- Chromium (downloaded automatically on first use)
+- An internet connection for the first capture
 
 ## Installation
 
 ```bash
-pip install pywebarchive
-pywebarchive setup
+python -m pip install "git+https://github.com/Soebb/PyWebArchive.git"
 ```
 
-The setup command installs the pinned Node.js dependencies and Chromium in the user's cache directory. It does not add Node packages to the Python environment.
+**No separate setup command is required.** On the first capture, PyWebArchive automatically installs its pinned Node.js dependencies and Chromium into the user's cache directory. Later captures reuse that installation. This keeps Node packages and browser files outside the Python environment.
+
+Node.js 20+ and npm must already be installed and available on your system. PyWebArchive does not install Node.js itself. If you prefer to download the runtime before the first capture, you can optionally run `pywebarchive setup`.
 
 ## Quick start
 
@@ -138,7 +140,7 @@ This separation keeps the public API Python-first while using the official Singl
 - Pages that continuously make network requests may not reach the `networkidle` state. Use `domcontentloaded` or `load` when appropriate.
 - Capturing a page does not bypass authentication, paywalls, or other access controls.
 - The generated archive is a snapshot; interactive server-backed features will generally not work offline.
-- Node.js and Chromium are separate runtime requirements; installing the Python package alone does not install them.
+- Node.js 20+ and npm must be installed separately. The Python package automatically downloads its Node.js libraries and Chromium on the first capture.
 
 ## Development
 
@@ -146,7 +148,6 @@ This separation keeps the public API Python-first while using the official Singl
 git clone https://github.com/Soebb/PyWebArchive
 cd PyWebArchive
 python -m pip install -e .
-pywebarchive setup
 python -m pytest
 ```
 
