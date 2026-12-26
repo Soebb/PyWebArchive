@@ -21,11 +21,11 @@ async function capture(request) {
     const page = await context.newPage();
 
     const hookScript = getHookScriptSource();
-    const singleFileScript = await getScriptSource({});
+    const singleFileScript = await getScriptSource({}, "globalThis.__pywebarchiveSinglefile = singlefile;");
 
     // Install the SingleFile hooks before the page's own scripts execute.
     await page.addInitScript({
-      content: `${hookScript}\n${singleFileScript}\nwindow.singlefile = singlefile;`,
+      content: `${hookScript}\n${singleFileScript}`,
     });
 
     await page.goto(request.url, {
@@ -37,9 +37,18 @@ async function capture(request) {
       await page.waitForTimeout(request.waitAfterLoad);
     }
 
+    const injection = await page.evaluate(() => ({
+      ready: globalThis.__singleFileScriptReady,
+      error: globalThis.__singleFileScriptError,
+      api: typeof globalThis.__pywebarchiveSinglefile?.getPageData,
+    }));
+    if (injection.api !== "function") {
+      throw new Error(`SingleFile injection failed: ${JSON.stringify(injection)}`);
+    }
+
     const pageData = await page.evaluate(
       async ({ options, zipScript }) =>
-        window.singlefile.getPageData({ ...options, zipScript }),
+        globalThis.__pywebarchiveSinglefile.getPageData({ ...options, zipScript }),
       {
         options: {
           removeHiddenElements: true,
