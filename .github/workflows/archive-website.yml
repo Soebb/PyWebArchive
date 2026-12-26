@@ -1,5 +1,8 @@
 name: Archive website
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/archive-website.yml']
   workflow_dispatch:
     inputs:
       url:
@@ -30,7 +33,7 @@ jobs:
         run: python -m pip install -e .
       - name: Capture website
         env:
-          TARGET_URL: ${{ inputs.url }}
+          TARGET_URL: ${{ inputs.url || 'https://example.com' }}
         run: |
           pywebarchive capture "$TARGET_URL" --output archive.html
           test -s archive.html
