@@ -2,7 +2,7 @@ name: Archive website
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/archive-website.yml']
+    paths: ['.github/workflows/archive-website.yml', 'pywebarchive/**', 'pyproject.toml']
   workflow_dispatch:
     inputs:
       url:
@@ -18,6 +18,7 @@ permissions:
   contents: write
 jobs:
   archive:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
